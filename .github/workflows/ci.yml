@@ -6,7 +6,7 @@ on:
       - github_action
   pull_request:
     branches:
-      - github_action
+      - main
 
 jobs:
   unittest:
