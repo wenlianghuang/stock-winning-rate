@@ -1,7 +1,7 @@
 ---
 name: outcome-review
 description: >-
-  個股判斷事後對帳。讀 eval-calls 已算好的 5 日超額與當天 chip_regime，
+  個股判斷事後對帳。讀 -calls 已算好的 5 日超額與當天 chip_regime，
   由 agy 只依對帳表寫三節短文，再用規則驗證。不重算籌碼、不抓價格、
   不用 1 日或 3 日補準確率。模型沒過就只留規則統計。
 ---

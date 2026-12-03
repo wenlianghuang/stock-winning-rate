@@ -275,7 +275,10 @@ uv run python main.py gate-stats
 uv run python main.py gate-stats -- --date 2026-08-18 --stock 2330 --json
 
 # 報告傾向對帳：準確性（5 日超額）與穩定性（gate 輪次）分開
-# 5 個交易日後、outcome-label 更新完再跑。產物在 reports/eval/
+# 5 個交易日後、outcome-label 更新完再跑。
+# 產物依個股分資料夾：reports/eval/{代碼}/call_eval.{jsonl,md}、call_eval_summary.json
+# 每檔用自己的樣本算準確率與穩定性。沒指定 --stock 時，reports/eval/ 根目錄另有全部個股的合計。
+# 指定 --date 時檔名會帶日期（call_eval_2026-08-18.*），不會蓋掉全期檔案
 uv run python main.py eval-calls
 uv run python main.py eval-calls -- --date 2026-08-18 --stock 2330 --json
 

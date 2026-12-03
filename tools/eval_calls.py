@@ -566,11 +566,32 @@ def _sample_lines(rows: list[dict[str, Any]], *, limit: int = 8) -> list[str]:
     return lines
 
 
-def write_outputs(root: Path, payload: dict[str, Any]) -> tuple[Path, Path]:
-    out_dir = root / "reports" / "eval"
+def split_by_stock(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Re-summarize each stock on its own so one stock never shares a denominator."""
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in payload["rows"]:
+        grouped.setdefault(str(row["stock_id"]), []).append(row)
+    scope = payload["scope"]
+    return {
+        stock_id: summarize(
+            rows,
+            horizon=scope["horizon"],
+            epsilon=payload["epsilon_pct"],
+            trade_date=scope.get("date"),
+            stock=stock_id,
+        )
+        for stock_id, rows in sorted(grouped.items())
+    }
+
+
+def _write_triplet(out_dir: Path, payload: dict[str, Any]) -> list[Path]:
+    """Write rows, summary and the readable accuracy/stability report together."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    rows_path = out_dir / "call_eval.jsonl"
-    summary_path = out_dir / "call_eval_summary.json"
+    day = (payload.get("scope") or {}).get("date")
+    stem = f"call_eval_{day}" if day else "call_eval"
+    rows_path = out_dir / f"{stem}.jsonl"
+    summary_path = out_dir / f"{stem}_summary.json"
+    report_path = out_dir / f"{stem}.md"
     with rows_path.open("w", encoding="utf-8") as handle:
         for row in payload["rows"]:
             handle.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -579,7 +600,26 @@ def write_outputs(root: Path, payload: dict[str, Any]) -> tuple[Path, Path]:
         json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
-    return rows_path, summary_path
+    report_path.write_text(format_report(payload), encoding="utf-8")
+    return [rows_path, summary_path, report_path]
+
+
+def write_outputs(root: Path, payload: dict[str, Any]) -> list[Path]:
+    """Write ``reports/eval/{stock}/call_eval.{jsonl,md}`` and ``call_eval_summary.json``.
+
+    Each stock gets its own folder, scored on its own rows. A run without
+    ``--stock`` also writes the all-stock roll-up directly under ``reports/eval/``.
+    A run for one stock never touches the roll-up, so it cannot overwrite it
+    with a partial view. A ``--date`` run adds the date to the file stem so it
+    does not replace the full-history files.
+    """
+    eval_dir = root / "reports" / "eval"
+    written: list[Path] = []
+    for stock_id, stock_payload in split_by_stock(payload).items():
+        written.extend(_write_triplet(eval_dir / stock_id, stock_payload))
+    if not (payload.get("scope") or {}).get("stock") and payload["rows"]:
+        written.extend(_write_triplet(eval_dir, payload))
+    return written
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -623,9 +663,8 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(format_report(payload), end="")
     if not args.no_write:
-        rows_path, summary_path = write_outputs(root, payload)
-        print(f"cases: {rows_path}", file=sys.stderr)
-        print(f"summary: {summary_path}", file=sys.stderr)
+        for path in write_outputs(root, payload):
+            print(f"wrote: {path}", file=sys.stderr)
     if payload["cases"] == 0:
         print(
             "找不到 report-gate 產物（tw_stock_*.gate.log 或 tw_stock_*.md）。"

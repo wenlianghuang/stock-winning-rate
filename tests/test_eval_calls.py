@@ -217,5 +217,115 @@ class TreeTests(unittest.TestCase):
             self.assertEqual(payload["accuracy"]["accuracy"], 0.0)
 
 
+def _row(stock_id: str, day: str, verdict: str, *, round1: bool) -> dict:
+    return {
+        "stock_id": stock_id,
+        "trade_date": day,
+        "chip_regime": "distribution",
+        "call": "偏空",
+        "excess_return_pct": -1.0,
+        "verdict": verdict,
+        "failures": [] if verdict == "hit" else ["judgment"],
+        "round1_passed": round1,
+        "final_passed": True,
+        "rounds": 1 if round1 else 2,
+        "issue_codes": [],
+        "operational_reason": None,
+    }
+
+
+class WriteOutputsTests(unittest.TestCase):
+    def _payload(self, *, stock: str | None, date: str | None = None) -> dict:
+        rows = [
+            _row("2330", "2026-06-01", "hit", round1=True),
+            _row("2409", "2026-06-01", "miss", round1=False),
+            _row("2409", "2026-06-02", "hit", round1=False),
+        ]
+        return eval_calls.summarize(
+            rows, horizon="5d", epsilon=0.5, trade_date=date, stock=stock
+        )
+
+    def test_each_stock_gets_own_folder_and_denominator(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            written = eval_calls.write_outputs(root, self._payload(stock=None))
+            eval_dir = root / "reports" / "eval"
+            for stock_id in ("2330", "2409"):
+                folder = eval_dir / stock_id
+                self.assertTrue((folder / "call_eval.jsonl").is_file())
+                self.assertTrue((folder / "call_eval_summary.json").is_file())
+                self.assertTrue((folder / "call_eval.md").is_file())
+            self.assertTrue((eval_dir / "call_eval.md").is_file())
+            self.assertEqual(len(written), 9)
+
+            summary = json.loads(
+                (eval_dir / "2409" / "call_eval_summary.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(summary["scope"]["stock"], "2409")
+            self.assertEqual(summary["cases"], 2)
+            self.assertEqual(summary["accuracy"]["scored"], 2)
+            self.assertEqual(summary["accuracy"]["accuracy"], 0.5)
+            self.assertEqual(summary["stability"]["round1_pass"], 0)
+            lines = (eval_dir / "2409" / "call_eval.jsonl").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), 2)
+            report = (eval_dir / "2409" / "call_eval.md").read_text(encoding="utf-8")
+            self.assertIn("## 準確性", report)
+            self.assertIn("## 穩定性", report)
+            self.assertIn("stock=2409", report)
+
+    def test_single_stock_run_leaves_rollup_alone(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            eval_dir = root / "reports" / "eval"
+            eval_calls.write_outputs(root, self._payload(stock=None))
+            before = (eval_dir / "call_eval_summary.json").read_text(encoding="utf-8")
+
+            only = eval_calls.summarize(
+                [_row("2409", "2026-06-01", "hit", round1=True)],
+                horizon="5d",
+                epsilon=0.5,
+                trade_date=None,
+                stock="2409",
+            )
+            eval_calls.write_outputs(root, only)
+
+            self.assertEqual(
+                (eval_dir / "call_eval_summary.json").read_text(encoding="utf-8"), before
+            )
+            summary = json.loads(
+                (eval_dir / "2409" / "call_eval_summary.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(summary["cases"], 1)
+
+    def test_date_run_does_not_replace_full_history(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "reports" / "eval" / "2409"
+            eval_calls.write_outputs(root, self._payload(stock=None))
+            dated = eval_calls.summarize(
+                [_row("2409", "2026-06-01", "miss", round1=False)],
+                horizon="5d",
+                epsilon=0.5,
+                trade_date="2026-06-01",
+                stock="2409",
+            )
+            eval_calls.write_outputs(root, dated)
+
+            full = (folder / "call_eval.jsonl").read_text(encoding="utf-8").splitlines()
+            one_day = (folder / "call_eval_2026-06-01.jsonl").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(full), 2)
+            self.assertEqual(len(one_day), 1)
+            self.assertTrue((folder / "call_eval_2026-06-01.md").is_file())
+
+    def test_no_rows_writes_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            empty = eval_calls.summarize(
+                [], horizon="5d", epsilon=0.5, trade_date=None, stock=None
+            )
+            self.assertEqual(eval_calls.write_outputs(root, empty), [])
+            self.assertFalse((root / "reports" / "eval").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
