@@ -8,11 +8,16 @@ import io
 import os
 import re
 import threading
+import time
 from dataclasses import dataclass
 
 import requests
 
 TWSE_HOLIDAY_CSV_URL = "https://www.twse.com.tw/holidaySchedule/holidaySchedule"
+# TWSE 偶發 502/503；只對暫時性錯誤重試，且有上限，避免卡住排程。
+TWSE_FETCH_ATTEMPTS = 3
+TWSE_FETCH_BACKOFF_SEC = (2.0, 5.0)
+_RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
 FINMIND_DATA_URL = "https://api.finmindtrade.com/api/v4/data"
 MARKET_INDEX_ID = "TAIEX"
 CHIP_READY_HOUR = 21
@@ -89,6 +94,27 @@ def _parse_schedule_csv(text: str, fallback_year: int) -> YearSchedule:
     return YearSchedule(year=year, entries=entries)
 
 
+def _get_year_schedule_response(http: requests.Session, year: int) -> requests.Response:
+    """GET the TWSE holiday CSV, retrying transient failures (5xx/429/network)."""
+    for attempt in range(1, TWSE_FETCH_ATTEMPTS + 1):
+        try:
+            response = http.get(
+                TWSE_HOLIDAY_CSV_URL,
+                params={"response": "csv", "date": str(year)},
+                timeout=30,
+            )
+            response.raise_for_status()
+            return response
+        except requests.RequestException as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            retryable = status is None or status in _RETRYABLE_STATUS
+            if not retryable or attempt == TWSE_FETCH_ATTEMPTS:
+                raise
+            delay = TWSE_FETCH_BACKOFF_SEC[min(attempt - 1, len(TWSE_FETCH_BACKOFF_SEC) - 1)]
+            time.sleep(delay)
+    raise RuntimeError("unreachable")  # pragma: no cover
+
+
 def fetch_year_schedule(
     year: int,
     *,
@@ -100,12 +126,7 @@ def fetch_year_schedule(
             return cached
 
     http = session or requests.Session()
-    response = http.get(
-        TWSE_HOLIDAY_CSV_URL,
-        params={"response": "csv", "date": str(year)},
-        timeout=30,
-    )
-    response.raise_for_status()
+    response = _get_year_schedule_response(http, year)
     schedule = _parse_schedule_csv(_decode_twse_csv(response.content), year)
     with _cache_lock:
         _cache[year] = schedule

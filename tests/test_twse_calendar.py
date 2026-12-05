@@ -6,13 +6,16 @@ import datetime as dt
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
+
+import requests
 
 ROOT = Path(__file__).resolve().parent.parent
 SKILL_DIR = ROOT / ".agents" / "skills" / "tw-stock-report"
 sys.path.insert(0, str(SKILL_DIR))
 
 from twse_calendar import (  # noqa: E402
+    TWSE_FETCH_ATTEMPTS,
     clear_schedule_cache,
     fetch_trading_dates,
     fetch_year_schedule,
@@ -179,6 +182,60 @@ class TwseCalendarTest(unittest.TestCase):
     def test_market_traded_on_false_when_no_rows(self) -> None:
         session = _mock_session_with_taiex(volumes={"2026-01-05": 0})
         self.assertFalse(market_traded_on("2026-01-05", session=session))
+
+
+class TwseCalendarRetryTest(unittest.TestCase):
+    def setUp(self) -> None:
+        clear_schedule_cache()
+
+    def tearDown(self) -> None:
+        clear_schedule_cache()
+
+    @staticmethod
+    def _http_error(status: int) -> requests.HTTPError:
+        response = MagicMock()
+        response.status_code = status
+        return requests.HTTPError(f"{status} Server Error", response=response)
+
+    def test_retries_transient_502_then_succeeds(self) -> None:
+        session = MagicMock()
+        ok = MagicMock()
+        ok.content = SAMPLE_CSV.encode("big5")
+        ok.raise_for_status = MagicMock()
+        failing = MagicMock()
+        failing.raise_for_status = MagicMock(side_effect=self._http_error(502))
+        session.get.side_effect = [failing, failing, ok]
+
+        with patch("twse_calendar.time.sleep") as sleep:
+            schedule = fetch_year_schedule(2026, session=session)
+
+        self.assertEqual(session.get.call_count, 3)
+        self.assertEqual(sleep.call_count, 2)
+        self.assertEqual(schedule.year, 2026)
+        self.assertTrue(is_trading_day(dt.date(2026, 1, 2), session=session))
+
+    def test_gives_up_after_max_attempts(self) -> None:
+        session = MagicMock()
+        failing = MagicMock()
+        failing.raise_for_status = MagicMock(side_effect=self._http_error(502))
+        session.get.return_value = failing
+
+        with patch("twse_calendar.time.sleep"):
+            with self.assertRaises(requests.HTTPError):
+                fetch_year_schedule(2026, session=session)
+        self.assertEqual(session.get.call_count, TWSE_FETCH_ATTEMPTS)
+
+    def test_does_not_retry_client_error(self) -> None:
+        session = MagicMock()
+        failing = MagicMock()
+        failing.raise_for_status = MagicMock(side_effect=self._http_error(404))
+        session.get.return_value = failing
+
+        with patch("twse_calendar.time.sleep") as sleep:
+            with self.assertRaises(requests.HTTPError):
+                fetch_year_schedule(2026, session=session)
+        self.assertEqual(session.get.call_count, 1)
+        sleep.assert_not_called()
 
 
 if __name__ == "__main__":

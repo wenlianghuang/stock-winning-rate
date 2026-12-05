@@ -10,11 +10,23 @@ export PATH="/Users/matthuang/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/b
 
 ROOT="/Volumes/T7_SSD/stock-winning-rate"
 UV="/Users/matthuang/.local/bin/uv"
-TMPLOG="/tmp/stock-schedule.log"
-REPOLOG="${ROOT}/reports/market/_schedule.log"
+LOG_NAME="_schedule.log"
+REPO_LOG="${ROOT}/reports/market/${LOG_NAME}"
+HOME_LOG_DIR="${HOME}/Library/Logs/stock-winning-rate"
 
+# log 直接寫進 reports/market/（不經 /tmp，避免被系統清掉）；
+# 外接碟不可寫入時退回家目錄，確保 job 本身不會因為 log 路徑而無法執行。
+if ( : >> "$REPO_LOG" ) 2>/dev/null; then
+  LOG="$REPO_LOG"
+else
+  mkdir -p "$HOME_LOG_DIR"
+  LOG="${HOME_LOG_DIR}/${LOG_NAME}"
+fi
+
+final_rc=0
 {
   echo "===== $(date '+%Y-%m-%d %H:%M:%S %Z') ====="
+  echo "log: $LOG"
   if ! cd "$ROOT"; then
     echo "cd failed: $ROOT"
     echo "Volumes:"
@@ -22,10 +34,8 @@ REPOLOG="${ROOT}/reports/market/_schedule.log"
     exit 2
   fi
   "$UV" run --extra stock --extra ui python main.py schedule --once
-  echo "exit: $?"
-} >> "$TMPLOG" 2>&1
+  final_rc=$?
+  echo "exit: $final_rc"
+} >> "$LOG" 2>&1
 
-if [[ -d "$ROOT/reports" ]]; then
-  mkdir -p "$(dirname "$REPOLOG")"
-  cp "$TMPLOG" "$REPOLOG" 2>/dev/null || true
-fi
+exit "$final_rc"
